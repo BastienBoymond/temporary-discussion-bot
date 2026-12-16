@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
   ChannelType,
+  Collection,
   PermissionFlagsBits,
   PermissionsBitField,
   Routes,
@@ -31,6 +32,15 @@ function fixture(t: TestContext) {
     permissions: new PermissionsBitField(PermissionFlagsBits.Administrator),
   };
   const role = { id: ROLE, mentionable: true };
+  const content = {
+    messages: new Collection<string, { id: string }>([
+      ['message', { id: 'message' }],
+    ]),
+    active: new Collection<string, { id: string }>(),
+    public: new Collection<string, { id: string }>(),
+    private: new Collection<string, { id: string }>(),
+  };
+  const reads: string[] = [];
   const channel = {
     id: 'channel',
     guildId: 'guild',
@@ -48,6 +58,38 @@ function fixture(t: TestContext) {
       },
     },
     permissionsFor: () => bot.permissions,
+    messages: {
+      // Intentionally stale: the reminder must use the server response.
+      cache: new Collection<string, { id: string }>([
+        ['stale', { id: 'stale' }],
+      ]),
+      async fetch(options: { limit: number; cache: boolean }) {
+        assert.deepEqual(options, { limit: 1, cache: false });
+        reads.push('messages');
+        return content.messages;
+      },
+    },
+    threads: {
+      async fetchActive(cache: boolean) {
+        assert.equal(cache, false);
+        reads.push('active');
+        return { threads: content.active };
+      },
+      async fetchArchived(
+        options: {
+          type: 'public' | 'private';
+          fetchAll: boolean;
+          limit: number;
+        },
+        cache: boolean,
+      ) {
+        assert.equal(cache, false);
+        assert.equal(options.limit, 1);
+        assert.equal(options.fetchAll, true);
+        reads.push(options.type);
+        return { threads: content[options.type] };
+      },
+    },
   };
   const client = {
     channels: {
@@ -91,6 +133,8 @@ function fixture(t: TestContext) {
     channel,
     client,
     scheduler,
+    content,
+    reads,
   };
 }
 
@@ -131,6 +175,8 @@ test('a mentionable role needs no Mention Everyone permission and only that role
   f.bot.permissions = new PermissionsBitField([
     PermissionFlagsBits.ViewChannel,
     PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.ManageThreads,
   ]);
   await f.scheduler.runOnce();
   assert.equal(f.posts.length, 1);
@@ -166,6 +212,159 @@ test('a late restart or activation warns with the real deadline while the remind
   assert.match(f.posts[0]!.content!, new RegExp(`<t:${DUE / 1_000}:F>`));
   assert.doesNotMatch(f.posts[0]!.content!, /in (one|1) hour/);
   assert.equal(f.store.get('channel')?.nextCleanupAt, DUE);
+});
+
+test('empty channels stay silent without consuming the reminder or postponing cleanup', async (t) => {
+  const f = fixture(t);
+  f.content.messages.clear();
+  await f.scheduler.runOnce();
+  assert.deepEqual(f.reads, ['messages', 'active', 'public', 'private']);
+  f.clock.now += 30_000;
+  await f.scheduler.runOnce();
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.store.get('channel')?.reminderAttemptedFor, null);
+  assert.equal(f.store.get('channel')?.reminderSentAt, null);
+  assert.equal(f.store.get('channel')?.reminderError, null);
+  assert.equal(f.store.get('channel')?.nextCleanupAt, DUE);
+  f.clock.now = DUE;
+  await f.scheduler.runOnce();
+  assert.deepEqual(f.cleanups, [{ channelId: 'channel', cutoff: DUE }]);
+  assert.equal(f.posts.length, 0);
+  assert.equal(
+    f.store.get('channel')?.nextCleanupAt,
+    DUE + CLEANUP_INTERVAL_MS,
+  );
+});
+
+test('content arriving after an empty check can trigger one reminder with the remaining time', async (t) => {
+  for (const source of ['messages', 'active', 'public', 'private'] as const) {
+    const f = fixture(t);
+    f.content.messages.clear();
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 0);
+    f.clock.now = DUE - 5 * 60_000;
+    f.content[source].set('new', { id: 'new' });
+    await f.scheduler.runOnce();
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 1);
+    assert.match(f.posts[0]!.content!, new RegExp(`<t:${DUE / 1_000}:R>`));
+    assert.equal(f.store.get('channel')?.reminderSentAt, f.clock.now);
+    assert.equal(f.store.get('channel')?.nextCleanupAt, DUE);
+  }
+});
+
+test('old pinned and attachment-only messages still trigger a reminder without inspecting their content', async (t) => {
+  for (const kind of ['pin', 'attachment'] as const) {
+    const f = fixture(t);
+    f.content.messages.clear();
+    const message = {
+      id: kind,
+      createdTimestamp: START - 30 * 24 * 60 * 60 * 1_000,
+      pinned: kind === 'pin',
+      get content() {
+        return assert.fail('Message content must not be inspected.');
+      },
+      get attachments() {
+        return assert.fail('Attachment data must not be inspected.');
+      },
+    };
+    f.content.messages.set(kind, message);
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 1);
+    assert.deepEqual(f.reads, ['messages']);
+  }
+});
+
+test('missing history or thread access is an error, not evidence that the channel is empty', async (t) => {
+  for (const missing of [
+    PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.ManageThreads,
+  ]) {
+    const f = fixture(t);
+    f.bot.permissions = new PermissionsBitField([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.MentionEveryone,
+      PermissionFlagsBits.ReadMessageHistory,
+      PermissionFlagsBits.ManageThreads,
+    ]).remove(missing);
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 0);
+    assert.deepEqual(f.reads, []);
+    assert.equal(f.store.get('channel')?.reminderAttemptedFor, null);
+    assert.match(
+      f.store.get('channel')!.reminderError!,
+      /Read Message History.*Manage Threads/,
+    );
+    assert.equal(
+      f.store.get('channel')?.reminderRetryAt,
+      REMINDER_AT + 5 * 60_000,
+    );
+  }
+});
+
+test('failed content checks do not ping and retry safely after five minutes', async (t) => {
+  for (const source of ['messages', 'active', 'public', 'private'] as const) {
+    const f = fixture(t);
+    f.content.messages.clear();
+    const error = {
+      code: 'ECONNRESET',
+      requestBody: { content: 'private content' },
+    };
+    const fetchMessages = f.channel.messages.fetch;
+    const fetchActive = f.channel.threads.fetchActive;
+    const fetchArchived = f.channel.threads.fetchArchived;
+    if (source === 'messages')
+      f.channel.messages.fetch = async () => {
+        throw error;
+      };
+    else if (source === 'active')
+      f.channel.threads.fetchActive = async () => {
+        throw error;
+      };
+    else
+      f.channel.threads.fetchArchived = async (options, cache) => {
+        if (options.type === source) throw error;
+        return fetchArchived(options, cache);
+      };
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 0);
+    assert.equal(f.store.get('channel')?.reminderAttemptedFor, null);
+    assert.match(f.store.get('channel')!.reminderError!, /ECONNRESET/);
+    assert.doesNotMatch(
+      JSON.stringify([f.logs, f.store.get('channel')]),
+      /private content/,
+    );
+    assert.equal(f.store.get('channel')?.nextCleanupAt, DUE);
+    f.channel.messages.fetch = fetchMessages;
+    f.channel.threads.fetchActive = fetchActive;
+    f.channel.threads.fetchArchived = fetchArchived;
+    f.content.messages.set('new', { id: 'new' });
+    f.clock.now += 60_000;
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 0);
+    f.clock.now += 4 * 60_000;
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 1);
+    assert.equal(f.store.get('channel')?.reminderError, null);
+  }
+});
+
+test('a disable or expired deadline during content inspection cancels dispatch', async (t) => {
+  for (const change of ['disable', 'deadline'] as const) {
+    const f = fixture(t);
+    const fetchMessages = f.channel.messages.fetch;
+    f.channel.messages.fetch = async (options) => {
+      const messages = await fetchMessages(options);
+      if (change === 'disable') f.store.configureReminder('channel', null);
+      else f.clock.now = DUE;
+      return messages;
+    };
+    await f.scheduler.runOnce();
+    assert.equal(f.posts.length, 0);
+    assert.equal(f.store.get('channel')?.reminderAttemptedFor, null);
+    if (change === 'deadline') assert.equal(f.cleanups.length, 1);
+  }
 });
 
 test('preflight permission failures retry after five minutes without affecting cleanup or its errors', async (t) => {
@@ -233,6 +432,8 @@ test('deleted or unmentionable roles never fall back to everyone', async (t) => 
     f.bot.permissions = new PermissionsBitField([
       PermissionFlagsBits.ViewChannel,
       PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.ReadMessageHistory,
+      PermissionFlagsBits.ManageThreads,
     ]);
     if (deleted) f.channel.guild.roles.fetch = async () => null;
     await f.scheduler.runOnce();

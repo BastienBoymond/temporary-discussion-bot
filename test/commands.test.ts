@@ -400,14 +400,37 @@ test('reminder rejects unmanaged channels and requires moderator permission in t
   assert.match(String(forbidden.replies.at(-1)), /in the selected channel/);
 });
 
-test('reminder checks send and mention permissions in the target channel before saving', async (t) => {
+test('reminder checks read, send, thread, and mention permissions in the target channel before saving', async (t) => {
   const store = new ChannelStore(':memory:');
   t.after(() => store.close());
   store.enable('channel', 'guild', 'moderator', Date.now());
   for (const [permissions, message] of [
     [[PermissionFlagsBits.ViewChannel], /Send Messages/],
     [
-      [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages],
+      [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ManageThreads,
+        PermissionFlagsBits.MentionEveryone,
+      ],
+      /Read Message History/,
+    ],
+    [
+      [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.MentionEveryone,
+      ],
+      /Manage Threads/,
+    ],
+    [
+      [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.ManageThreads,
+      ],
       /Mention Everyone/,
     ],
   ] as const) {
@@ -436,6 +459,8 @@ test('moderators cannot configure mentions they cannot make, but can choose a me
       : new PermissionsBitField([
           PermissionFlagsBits.ViewChannel,
           PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.ManageThreads,
         ]);
   await handleCommand(f.command, store, noForceClear);
   assert.match(String(f.replies.at(-1)), /You need Mention Everyone/);

@@ -42,10 +42,12 @@ export async function assertReminderPermissions(
     !permissions?.has([
       PermissionFlagsBits.ViewChannel,
       PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.ReadMessageHistory,
+      PermissionFlagsBits.ManageThreads,
     ])
   ) {
     throw new UserError(
-      'I need View Channel and Send Messages in this channel to send reminders.',
+      'I need View Channel, Send Messages, Read Message History, and Manage Threads in this channel to check for content and send reminders.',
     );
   }
   if (
@@ -56,6 +58,25 @@ export async function assertReminderPermissions(
       'I need Mention Everyone in this channel for this ping, or choose a mentionable role.',
     );
   }
+}
+
+async function hasContentToClear(channel: TextChannel): Promise<boolean> {
+  // Existence is enough: include old messages, pins, and attachment-only messages.
+  // Fetch fresh data without keeping message content in the cache.
+  const messages = await channel.messages.fetch({ limit: 1, cache: false });
+  if (messages.size > 0) return true;
+
+  // A thread can remain even when its parent channel has no messages.
+  const active = await channel.threads.fetchActive(false);
+  if (active.threads.size > 0) return true;
+  for (const type of ['public', 'private'] as const) {
+    const archived = await channel.threads.fetchArchived(
+      { type, fetchAll: true, limit: 1 },
+      false,
+    );
+    if (archived.threads.size > 0) return true;
+  }
+  return false;
 }
 
 export function createDiscordReminder(client: Client): ChannelReminder {
@@ -78,6 +99,8 @@ export function createDiscordReminder(client: Client): ChannelReminder {
       );
     }
     await assertReminderPermissions(channel, record.reminderTarget);
+    // Leave the reminder unclaimed so new content can trigger it before the deadline.
+    if (!(await hasContentToClear(channel))) return 'cancelled';
     const timestamp = Math.floor(record.nextCleanupAt / 1_000);
     const nonce = createHash('sha256')
       .update(`${record.channelId}:${record.enabledAt}:${record.nextCleanupAt}`)
