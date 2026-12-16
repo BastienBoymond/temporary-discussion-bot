@@ -1,0 +1,14 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      STATE_PATH: /app/data/channels.json
+    volumes:
+      - bot-data:/app/data
+    stop_grace_period: 60s
+
+volumes:
+  bot-data:
