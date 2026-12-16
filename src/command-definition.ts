@@ -79,6 +79,29 @@ export const temporaryCommand = new SlashCommandBuilder()
   )
   .addSubcommand((command) =>
     command
+      .setName('reminder')
+      .setDescription('Configure a ping one hour before each automatic reset')
+      .addChannelOption((option) =>
+        option
+          .setName('channel')
+          .setDescription('Temporary channel to send the reminder in')
+          .addChannelTypes(ChannelType.GuildText)
+          .setRequired(true),
+      )
+      .addBooleanOption((option) =>
+        option
+          .setName('enabled')
+          .setDescription('Enable or disable the reminder')
+          .setRequired(true),
+      )
+      .addRoleOption((option) =>
+        option
+          .setName('role')
+          .setDescription('Role to ping; omit to mention @everyone'),
+      ),
+  )
+  .addSubcommand((command) =>
+    command
       .setName('disable')
       .setDescription('Stop future resets and keep the channel')
       .addChannelOption((option) =>

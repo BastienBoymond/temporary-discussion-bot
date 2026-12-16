@@ -30,8 +30,14 @@ function fixture(subcommand: string) {
     id: 'bot',
     permissions: new PermissionsBitField(PermissionFlagsBits.Administrator),
   };
+  const role = { id: '12345678901234567', mentionable: true };
   const guild = {
     id: 'guild',
+    roles: {
+      async fetch(_id: string, _options: unknown): Promise<typeof role | null> {
+        return role;
+      },
+    },
     members: {
       async fetch() {
         return moderator;
@@ -75,6 +81,7 @@ function fixture(subcommand: string) {
       getChannel: (name: string) => (name === 'channel' ? channel : null),
       getString: () => 'Temporary room',
       getBoolean: () => true,
+      getRole: (): typeof role | null => null,
     },
     async deferReply(options: unknown) {
       this.deferred = true;
@@ -93,6 +100,7 @@ function fixture(subcommand: string) {
     channel,
     moderator,
     bot,
+    role,
     interaction,
     replies,
     command: interaction as unknown as ChatInputCommandInteraction,
@@ -347,4 +355,128 @@ test('status and disable stay responsive during force-clear, and cancellation is
   release();
   await clearing;
   assert.match(String(clear.replies.at(-1)), /Cleanup stopped/);
+});
+
+test('reminder command enables everyone or a selected role without changing the cleanup deadline', async (t) => {
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  const deadline = store.enable(
+    'channel',
+    'guild',
+    'moderator',
+    Date.now(),
+  ).nextCleanupAt;
+  const everyone = fixture('reminder');
+  await handleCommand(everyone.command, store, noForceClear);
+  assert.equal(store.get('channel')?.reminderTarget, 'everyone');
+  assert.match(String(everyone.replies.at(-1)), /@everyone, 1 hour before/);
+  const role = fixture('reminder');
+  role.interaction.options.getRole = () => role.role;
+  await handleCommand(role.command, store, noForceClear);
+  assert.equal(store.get('channel')?.reminderTarget, role.role.id);
+  assert.equal(store.get('channel')?.nextCleanupAt, deadline);
+  const status = fixture('status');
+  await handleCommand(status.command, store, noForceClear);
+  assert.match(
+    String(status.replies.at(-1)),
+    /Reminder: <@&12345678901234567>/,
+  );
+});
+
+test('reminder rejects unmanaged channels and requires moderator permission in the target channel', async (t) => {
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  const unmanaged = fixture('reminder');
+  await handleCommand(unmanaged.command, store, noForceClear);
+  assert.match(String(unmanaged.replies.at(-1)), /Enable this channel first/);
+  store.enable('channel', 'guild', 'moderator', Date.now());
+  const forbidden = fixture('reminder');
+  forbidden.channel.permissionsFor = (member) =>
+    member === forbidden.moderator
+      ? new PermissionsBitField(PermissionFlagsBits.ViewChannel)
+      : member.permissions;
+  await handleCommand(forbidden.command, store, noForceClear);
+  assert.equal(store.get('channel')?.reminderTarget, null);
+  assert.match(String(forbidden.replies.at(-1)), /in the selected channel/);
+});
+
+test('reminder checks send and mention permissions in the target channel before saving', async (t) => {
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  store.enable('channel', 'guild', 'moderator', Date.now());
+  for (const [permissions, message] of [
+    [[PermissionFlagsBits.ViewChannel], /Send Messages/],
+    [
+      [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages],
+      /Mention Everyone/,
+    ],
+  ] as const) {
+    const f = fixture('reminder');
+    f.channel.permissionsFor = (member) =>
+      member === f.bot
+        ? new PermissionsBitField([...permissions])
+        : member.permissions;
+    await handleCommand(f.command, store, noForceClear);
+    assert.match(String(f.replies.at(-1)), message);
+    assert.equal(store.get('channel')?.reminderTarget, null);
+  }
+});
+
+test('moderators cannot configure mentions they cannot make, but can choose a mentionable role', async (t) => {
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  store.enable('channel', 'guild', 'moderator', Date.now());
+  const f = fixture('reminder');
+  f.channel.permissionsFor = (member) =>
+    member === f.moderator
+      ? new PermissionsBitField([
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.ManageChannels,
+        ])
+      : new PermissionsBitField([
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+        ]);
+  await handleCommand(f.command, store, noForceClear);
+  assert.match(String(f.replies.at(-1)), /You need Mention Everyone/);
+  assert.equal(store.get('channel')?.reminderTarget, null);
+  f.interaction.options.getRole = () => f.role;
+  await handleCommand(f.command, store, noForceClear);
+  assert.equal(store.get('channel')?.reminderTarget, f.role.id);
+});
+
+test('disabling reminders requires no bot send or mention permissions and keeps cleanup enabled', async (t) => {
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  const original = store.enable('channel', 'guild', 'moderator', Date.now());
+  store.configureReminder('channel', 'everyone');
+  const f = fixture('reminder');
+  f.interaction.options.getBoolean = () => false;
+  f.bot.permissions = new PermissionsBitField();
+  await handleCommand(f.command, store, noForceClear);
+  assert.equal(store.get('channel')?.reminderTarget, null);
+  assert.equal(store.get('channel')?.nextCleanupAt, original.nextCleanupAt);
+  assert.match(String(f.replies.at(-1)), /Reminder: disabled/);
+});
+
+test('status distinguishes a confirmed reminder from an uncertain send', async (t) => {
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  const now = Date.now();
+  store.enable('channel', 'guild', 'moderator', now - 11 * 60 * 60 * 1_000);
+  const record = store.configureReminder('channel', 'everyone');
+  store.beginReminder(record, now);
+  store.failReminder(record, 'Request failed (code ETIMEDOUT).', now);
+  const uncertain = fixture('status');
+  await handleCommand(uncertain.command, store, noForceClear);
+  assert.match(String(uncertain.replies.at(-1)), /unconfirmed/);
+  assert.match(String(uncertain.replies.at(-1)), /ETIMEDOUT/);
+  store.completeReminder(record, now);
+  const confirmed = fixture('status');
+  await handleCommand(confirmed.command, store, noForceClear);
+  assert.match(
+    String(confirmed.replies.at(-1)),
+    /Reminder for this reset sent/,
+  );
+  assert.doesNotMatch(String(confirmed.replies.at(-1)), /ETIMEDOUT/);
 });

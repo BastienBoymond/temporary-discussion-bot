@@ -11,8 +11,13 @@ import {
   CLEANUP_PERMISSIONS,
 } from './discord-cleaner.js';
 import { safeError, UserError } from './errors.js';
-import { ChannelStore } from './store.js';
+import { ChannelStore, type TemporaryChannel } from './store.js';
 import type { CleanupScheduler } from './scheduler.js';
+import { REMINDER_LEAD_MS } from './config.js';
+import {
+  assertReminderPermissions,
+  reminderMention,
+} from './discord-reminder.js';
 
 export const TEMPORARY_NOTICE =
   'Temporary channel: all messages, photos, attachments, pins, and threads are deleted every 12 hours.';
@@ -36,6 +41,33 @@ async function serializeChannelCommand(
 
 function discordTime(timestamp: number): string {
   return `<t:${Math.floor(timestamp / 1_000)}:F>`;
+}
+
+function reminderStatus(record: TemporaryChannel): string {
+  if (record.reminderTarget === null) return 'Reminder: disabled.';
+  const setting = `Reminder: ${reminderMention(record.reminderTarget)}, 1 hour before each automatic reset.`;
+  let delivery: string;
+  if (record.reminderAttemptedFor === record.nextCleanupAt) {
+    delivery =
+      record.reminderSentAt !== null
+        ? `Reminder for this reset sent: ${discordTime(record.reminderSentAt)}.`
+        : 'Reminder delivery is in progress or unconfirmed; no further ping will be sent for this reset.';
+  } else if (record.nextCleanupAt <= Date.now()) {
+    delivery = 'The reminder window for this reset has passed.';
+  } else {
+    delivery = `Next reminder: ${discordTime(record.nextCleanupAt - REMINDER_LEAD_MS)}.`;
+  }
+  return [
+    setting,
+    delivery,
+    record.reminderError ? `Reminder problem: ${record.reminderError}` : '',
+    record.reminderRetryAt !== null &&
+    record.reminderRetryAt < record.nextCleanupAt
+      ? `Reminder retry: ${discordTime(record.reminderRetryAt)}.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 async function selectedChannel(
@@ -184,6 +216,7 @@ export async function handleCommand(
         await interaction.editReply(
           [
             `<#${channel.id}> resets every 12 hours. Next scheduled reset: ${discordTime(record.nextCleanupAt)}.`,
+            reminderStatus(record),
             record.lastCleanedAt
               ? `Last completed reset: ${discordTime(record.lastCleanedAt)}.`
               : 'No reset has completed yet.',
@@ -196,6 +229,23 @@ export async function handleCommand(
           ]
             .filter(Boolean)
             .join('\n'),
+        );
+      } else if (subcommand === 'reminder') {
+        if (!record)
+          throw new UserError(
+            'Enable this channel first with /temporary enable.',
+          );
+        const enabled = interaction.options.getBoolean('enabled', true);
+        let target: string | null = null;
+        if (enabled) {
+          const role = interaction.options.getRole('role');
+          target = role && role.id !== guild.id ? role.id : 'everyone';
+          const member = await guild.members.fetch(interaction.user.id);
+          await assertReminderPermissions(channel, target, member);
+        }
+        const updated = store.configureReminder(channel.id, target);
+        await interaction.editReply(
+          `<#${channel.id}>\n${reminderStatus(updated)}`,
         );
       } else if (subcommand === 'clear') {
         if (!interaction.options.getBoolean('confirm', true)) {
