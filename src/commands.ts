@@ -45,7 +45,7 @@ function discordTime(timestamp: number): string {
 
 function reminderStatus(record: TemporaryChannel): string {
   if (record.reminderTarget === null) return 'Reminder: disabled.';
-  const setting = `Reminder: ${reminderMention(record.reminderTarget)}, 1 hour before each automatic reset.`;
+  const setting = `Reminder: ${reminderMention(record.reminderTarget)}, 1 hour before each automatic reset if messages or threads remain.`;
   let delivery: string;
   if (record.reminderAttemptedFor === record.nextCleanupAt) {
     delivery =

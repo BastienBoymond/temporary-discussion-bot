@@ -34,9 +34,12 @@ La permission **Administrateur** et les **Privileged Gateway Intents** ne sont p
 nécessaires.
 
 Pour les rappels, accorde aussi **Envoyer des messages / Send Messages** dans le
-salon. Pour mentionner `@everyone` ou un rôle qui n'est pas mentionnable, le bot
-a également besoin de **Mentionner @everyone, @here et tous les rôles / Mention
-Everyone**. Un rôle mentionnable ne nécessite pas cette permission supplémentaire.
+salon. La vérification du contenu utilise aussi **Voir les anciens messages /
+Read Message History** et **Gérer les fils de discussion / Manage Threads**,
+déjà nécessaires au nettoyage. Pour mentionner `@everyone` ou un rôle qui n'est
+pas mentionnable, le bot a également besoin de **Mentionner @everyone, @here et
+tous les rôles / Mention Everyone**. Un rôle mentionnable ne nécessite pas cette
+permission supplémentaire.
 Le modérateur qui configure le ping doit lui aussi avoir **Mention Everyone**
 dans le salon cible, sauf s'il choisit un rôle mentionnable.
 
@@ -109,16 +112,25 @@ configurés. Après avoir créé ou activé le salon, choisis la cible du ping :
 ```
 
 La première commande mentionne `@everyone`, la seconde uniquement le rôle choisi.
-Le message est publié dans le salon concerné, avec l'heure exacte du nettoyage
+Le message est publié dans le salon concerné **uniquement s'il reste au moins un
+message ou un fil de discussion à supprimer**, avec l'heure exacte du nettoyage
 et le temps restant. Le salon lui-même est conservé. Un rôle supprimé ou devenu
 impossible à mentionner produit une erreur ; le bot ne remplace jamais ce rôle
 par `@everyone`.
 
+Un salon vide reste silencieux. Les messages anciens, épinglés ou contenant
+uniquement une photo comptent, ainsi que les fils actifs et archivés, publics
+ou privés. Si du contenu apparaît pendant la dernière heure, le rappel peut
+partir au prochain passage, avec le temps réellement restant. Le bot vérifie
+la présence du contenu sans le conserver ; un échec de lecture est signalé
+comme une erreur et ne déclenche pas de ping.
+
 Le rappel intervient **11 heures après l'activation**, puis une heure avant
 chaque échéance de 12 h, à la fréquence de vérification du bot (30 secondes par
 défaut). Une activation du rappel ou un redémarrage pendant cette dernière heure
-déclenche le rappel au prochain passage, avec le temps réellement restant. Une
-échéance déjà atteinte ne déclenche pas de rappel tardif et le nettoyage continue
+déclenche le rappel au prochain passage s'il reste du contenu, avec le temps
+réellement restant. Une échéance déjà atteinte ne déclenche pas de rappel tardif
+et le nettoyage continue
 normalement. `/temporary clear` reste immédiat, sans rappel anticipé, et conserve
 l'échéance automatique.
 
