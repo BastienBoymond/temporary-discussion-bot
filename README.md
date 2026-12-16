@@ -1,7 +1,8 @@
 # Éphémère — Temporary Discussion Bot
 
 Un bot Discord personnel qui vide des salons textuels toutes les **12 heures**,
-avec une commande pour **forcer le nettoyage immédiatement**. Messages, photos,
+avec une commande pour **forcer le nettoyage immédiatement** et un **ping optionnel
+une heure avant** chaque nettoyage automatique. Messages, photos,
 autres pièces jointes, messages épinglés et fils de discussion sont supprimés.
 Le salon conserve son identifiant, sa catégorie et ses permissions.
 
@@ -31,6 +32,19 @@ Le lien demande ces cinq permissions avec les scopes `bot` et
 `applications.commands`. Le code de permissions est `17179943952`.
 La permission **Administrateur** et les **Privileged Gateway Intents** ne sont pas
 nécessaires.
+
+Pour les rappels, accorde aussi **Envoyer des messages / Send Messages** dans le
+salon. Pour mentionner `@everyone` ou un rôle qui n'est pas mentionnable, le bot
+a également besoin de **Mentionner @everyone, @here et tous les rôles / Mention
+Everyone**. Un rôle mentionnable ne nécessite pas cette permission supplémentaire.
+Le modérateur qui configure le ping doit lui aussi avoir **Mention Everyone**
+dans le salon cible, sauf s'il choisit un rôle mentionnable.
+
+[Autoriser Éphémère avec les permissions de nettoyage et de rappel](https://discord.com/oauth2/authorize?client_id=1582694735116509246&scope=bot%20applications.commands&permissions=17180077072&guild_id=1582695451357093890&disable_guild_select=true&integration_type=0)
+ajoute ces deux droits pour cette application. Vérifie également les restrictions
+du salon et de sa catégorie. Les réglages de notification de chaque membre peuvent
+limiter les notifications reçues, même si la mention est envoyée ; voir les
+[règles de mentions Discord](https://docs.discord.com/developers/resources/message#allowed-mentions-object).
 
 Les membres qui utilisent les commandes doivent eux-mêmes avoir **Gérer les salons**.
 Le bot vérifie également leurs droits sur le salon ou la catégorie ciblée. Les
@@ -62,13 +76,15 @@ Voir aussi la [documentation de l'autorisation Discord](https://docs.discord.com
 
 Les réponses aux commandes sont visibles uniquement par le modérateur.
 
-| Commande                                        | Effet                                                                                                     |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `/temporary create name:discussion`             | Crée un salon vidé toutes les 12 h. L'option `category` permet d'hériter des permissions d'une catégorie. |
-| `/temporary enable channel:#salon confirm:true` | Active le nettoyage sur un salon existant, historique déjà présent inclus.                                |
-| `/temporary clear channel:#salon confirm:true`  | Vide immédiatement un salon temporaire déjà activé, y compris les photos, messages épinglés et fils.      |
-| `/temporary status channel:#salon`              | Affiche le prochain nettoyage, le dernier nettoyage terminé et les éventuelles erreurs.                   |
-| `/temporary disable channel:#salon`             | Arrête les prochains nettoyages en conservant le salon et son contenu restant.                            |
+| Commande                                           | Effet                                                                                                                       |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `/temporary create name:discussion`                | Crée un salon vidé toutes les 12 h. L'option `category` permet d'hériter des permissions d'une catégorie.                   |
+| `/temporary enable channel:#salon confirm:true`    | Active le nettoyage sur un salon existant, historique déjà présent inclus.                                                  |
+| `/temporary clear channel:#salon confirm:true`     | Vide immédiatement un salon temporaire déjà activé, y compris les photos, messages épinglés et fils.                        |
+| `/temporary reminder channel:#salon enabled:true`  | Active un rappel avec `@everyone` une heure avant chaque nettoyage automatique. L'option `role` choisit un rôle à la place. |
+| `/temporary reminder channel:#salon enabled:false` | Désactive le rappel en conservant le nettoyage automatique.                                                                 |
+| `/temporary status channel:#salon`                 | Affiche le prochain nettoyage, le dernier nettoyage terminé et les éventuelles erreurs.                                     |
+| `/temporary disable channel:#salon`                | Arrête les prochains nettoyages en conservant le salon et son contenu restant.                                              |
 
 Le premier nettoyage automatique intervient **12 heures après la création ou
 l'activation**, puis toutes les 12 heures à partir de cette échéance. Il supprime
@@ -81,6 +97,44 @@ peut prendre du temps ; `status` indique si un nettoyage est en cours ou en éch
 
 `disable` interrompt également un nettoyage en cours entre deux requêtes. Les
 demandes de suppression déjà envoyées à Discord peuvent encore se terminer.
+
+### Rappel une heure avant le nettoyage
+
+Les rappels sont **désactivés par défaut**, y compris pour les salons déjà
+configurés. Après avoir créé ou activé le salon, choisis la cible du ping :
+
+```text
+/temporary reminder channel:#discussion enabled:true
+/temporary reminder channel:#discussion enabled:true role:@Membres
+```
+
+La première commande mentionne `@everyone`, la seconde uniquement le rôle choisi.
+Le message est publié dans le salon concerné, avec l'heure exacte du nettoyage
+et le temps restant. Le salon lui-même est conservé. Un rôle supprimé ou devenu
+impossible à mentionner produit une erreur ; le bot ne remplace jamais ce rôle
+par `@everyone`.
+
+Le rappel intervient **11 heures après l'activation**, puis une heure avant
+chaque échéance de 12 h, à la fréquence de vérification du bot (30 secondes par
+défaut). Une activation du rappel ou un redémarrage pendant cette dernière heure
+déclenche le rappel au prochain passage, avec le temps réellement restant. Une
+échéance déjà atteinte ne déclenche pas de rappel tardif et le nettoyage continue
+normalement. `/temporary clear` reste immédiat, sans rappel anticipé, et conserve
+l'échéance automatique.
+
+Un seul ping est tenté par échéance. Le suivi est sauvegardé avant l'envoi pour
+éviter les doublons après un redémarrage. Si l'envoi a un résultat incertain
+(coupure réseau ou arrêt du bot), il n'est pas relancé pour cette échéance : le
+rappel peut donc manquer. Les erreurs détectées **avant** l'envoi, par exemple
+une permission manquante, sont retentées après cinq minutes tant que l'échéance
+n'est pas atteinte. Ces erreurs ne repoussent jamais le nettoyage.
+
+`/temporary status` affiche la configuration du rappel, son envoi confirmé ou
+non confirmé, et ses éventuelles erreurs. Modifier la cible ou désactiver puis
+réactiver le rappel ne renvoie pas de ping s'il a déjà été tenté pour cette
+échéance ; la nouvelle cible s'applique alors au cycle suivant. La désactivation
+n'annule pas une demande d'envoi déjà partie vers Discord. Le rappel sera
+supprimé avec les autres messages lors du nettoyage.
 
 ## Installation locale
 
@@ -215,6 +269,13 @@ reprends le bot.
 Conserve `.env` et `data/` entre les mises à jour. Utilise **un seul processus par
 fichier d'état** : ne lance pas `npm start` ou PM2 en parallèle du script cron.
 
+Pour installer les rappels, réenregistre les commandes avec
+`node dist/register-commands.js`, accorde les permissions de rappel ci-dessus,
+puis active le rappel dans chaque salon souhaité. Les anciens fichiers d'état
+(version 1) sont chargés en conservant les échéances et les nettoyages inachevés,
+avec les rappels désactivés. La première écriture les passe en version 2 ; fais
+une sauvegarde du fichier avant la mise à jour.
+
 ## Vérifications et développement
 
 ```sh
@@ -235,7 +296,8 @@ doivent être vérifiés lors de l'installation.
 
 ## Stockage et détails du nettoyage
 
-- Le fichier JSON contient des identifiants, les échéances et des erreurs
+- Le fichier JSON contient des identifiants, les échéances, la configuration et
+  le suivi des rappels, ainsi que des erreurs
   simplifiées. Le bot n'enregistre pas le contenu des messages et ne télécharge
   pas les photos. Sauvegarde `data/channels.json` et garde le dossier privé.
 - Les écritures utilisent un fichier temporaire puis un remplacement atomique.

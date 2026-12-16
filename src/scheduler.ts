@@ -7,6 +7,11 @@ export type ChannelCleaner = (
   shouldContinue: () => boolean,
 ) => Promise<'cleaned' | 'missing'>;
 
+export type ChannelReminder = (
+  channel: TemporaryChannel,
+  beforeSend: () => boolean,
+) => Promise<'sent' | 'cancelled' | 'missing'>;
+
 type CleanupResult = 'cleaned' | 'missing' | 'cancelled';
 
 export class CleanupScheduler {
@@ -22,6 +27,7 @@ export class CleanupScheduler {
     private readonly pollMs: number,
     private readonly now: () => number = Date.now,
     private readonly log: (message: string) => void = console.log,
+    private readonly remind?: ChannelReminder,
   ) {}
 
   start(): void {
@@ -54,7 +60,7 @@ export class CleanupScheduler {
       throw new UserError('Enable this temporary channel before clearing it.');
     if (this.activeChannels.has(channelId))
       throw new UserError(
-        'This channel is already being cleared. Check /temporary status.',
+        'This channel is already being cleared or sending a reminder. Check /temporary status.',
       );
     const result = await this.startCleanup(channelId, true);
     if (result === 'missing')
@@ -79,6 +85,33 @@ export class CleanupScheduler {
   }
 
   private async sweep(): Promise<void> {
+    if (this.remind) {
+      for (const due of this.store.remindersDue(this.now())) {
+        if (this.stopped) break;
+        if (this.activeChannels.has(due.channelId)) continue;
+        this.activeChannels.add(due.channelId);
+        try {
+          const result = await this.remind(
+            due,
+            () => !this.stopped && this.store.beginReminder(due, this.now()),
+          );
+          if (result === 'sent') this.store.completeReminder(due, this.now());
+          // Deleted channels are removed by cleanup, after its own current-state check.
+          if (result === 'missing')
+            this.store.failReminder(
+              due,
+              'This channel no longer exists.',
+              this.now(),
+            );
+        } catch (error) {
+          const message = safeError(error);
+          this.log(`Reminder failed for ${due.channelId}: ${message}`);
+          this.store.failReminder(due, message, this.now());
+        } finally {
+          this.activeChannels.delete(due.channelId);
+        }
+      }
+    }
     for (const due of this.store.due(this.now())) {
       if (this.stopped) break;
       if (this.activeChannels.has(due.channelId)) continue;

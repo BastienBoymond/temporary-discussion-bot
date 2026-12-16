@@ -1,6 +1,7 @@
 import { UserError } from './errors.js';
 
 export const CLEANUP_INTERVAL_MS = 12 * 60 * 60 * 1_000;
+export const REMINDER_LEAD_MS = 60 * 60 * 1_000;
 
 export function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();

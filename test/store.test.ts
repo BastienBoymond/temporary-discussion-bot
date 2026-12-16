@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ChannelStore } from '../src/store.js';
+import { CLEANUP_INTERVAL_MS, REMINDER_LEAD_MS } from '../src/config.js';
 
 function stateFile(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'temporary-json-'));
@@ -28,7 +29,7 @@ test('JSON stores survive reopening and leave no partial temporary files', (t) =
   const second = new ChannelStore(filename);
   t.after(() => second.close());
   assert.equal(second.get('channel')?.createdBy, 'moderator');
-  assert.equal(JSON.parse(readFileSync(filename, 'utf8')).version, 1);
+  assert.equal(JSON.parse(readFileSync(filename, 'utf8')).version, 2);
   assert.deepEqual(readdirSync(join(filename, '..')), ['channels.json']);
   if (process.platform !== 'win32')
     assert.equal(statSync(filename).mode & 0o777, 0o600);
@@ -38,7 +39,7 @@ test('invalid or unknown JSON formats fail without overwriting existing state', 
   const filename = stateFile(t);
   for (const text of [
     '{"version":',
-    '{"version":2,"channels":[]}',
+    '{"version":3,"channels":[]}',
     '{"version":1,"channels":[{}]}',
   ]) {
     writeFileSync(filename, text);
@@ -86,4 +87,100 @@ test('reading a channel cannot mutate the persisted schedule', (t) => {
   const channel = store.enable('channel', 'guild', 'moderator', Date.now());
   channel.nextCleanupAt = 0;
   assert.notEqual(store.get('channel')?.nextCleanupAt, 0);
+});
+
+test('legacy state keeps deadlines and unfinished boundaries with reminders disabled', (t) => {
+  const filename = stateFile(t);
+  const legacy = {
+    channelId: 'channel',
+    guildId: 'guild',
+    createdBy: 'moderator',
+    enabledAt: 1_000,
+    nextCleanupAt: 1_000 + CLEANUP_INTERVAL_MS,
+    pendingCutoffAt: 2_000,
+    lastCleanedAt: null,
+    lastError: 'Request failed (code 50013).',
+    retryAt: 302_000,
+  };
+  const original = JSON.stringify({ version: 1, channels: [legacy] });
+  writeFileSync(filename, original);
+  const store = new ChannelStore(filename);
+  t.after(() => store.close());
+  assert.equal(store.get('channel')?.reminderTarget, null);
+  for (const [key, value] of Object.entries(legacy)) {
+    assert.equal(store.get('channel')![key as keyof typeof legacy], value);
+  }
+  assert.equal(readFileSync(filename, 'utf8'), original);
+  store.configureReminder('channel', 'everyone');
+  assert.equal(JSON.parse(readFileSync(filename, 'utf8')).version, 2);
+  const reopened = new ChannelStore(filename);
+  t.after(() => reopened.close());
+  assert.equal(
+    reopened.get('channel')?.pendingCutoffAt,
+    legacy.pendingCutoffAt,
+  );
+  assert.equal(reopened.get('channel')?.reminderTarget, 'everyone');
+});
+
+test('invalid reminder fields reject the state without changing the file', (t) => {
+  const filename = stateFile(t);
+  const store = new ChannelStore(':memory:');
+  t.after(() => store.close());
+  const record = store.enable('channel', 'guild', 'moderator', 1_000);
+  for (const invalid of [
+    { reminderTarget: '@everyone' },
+    { reminderTarget: {} },
+    { reminderAttemptedFor: -1 },
+    { reminderSentAt: 'yesterday' },
+    { reminderRetryAt: 1.5 },
+    { reminderError: [] },
+    { reminderTarget: undefined },
+  ]) {
+    const original = JSON.stringify({
+      version: 2,
+      channels: [{ ...record, ...invalid }],
+    });
+    writeFileSync(filename, original);
+    assert.throws(() => new ChannelStore(filename), /state file is invalid/);
+    assert.equal(readFileSync(filename, 'utf8'), original);
+  }
+});
+
+test('sent and interrupted reminders survive a restart and cannot ping the same deadline again', (t) => {
+  const filename = stateFile(t);
+  const first = new ChannelStore(filename);
+  const start = 1_000;
+  const now = start + CLEANUP_INTERVAL_MS - REMINDER_LEAD_MS;
+  for (const id of ['sent', 'interrupted']) {
+    first.enable(id, 'guild', 'moderator', start);
+    const record = first.configureReminder(id, 'everyone');
+    assert.equal(first.beginReminder(record, now), true);
+    if (id === 'sent') first.completeReminder(record, now);
+  }
+  first.close();
+  const reopened = new ChannelStore(filename);
+  t.after(() => reopened.close());
+  assert.equal(reopened.get('sent')?.reminderSentAt, now);
+  assert.equal(reopened.get('interrupted')?.reminderSentAt, null);
+  assert.deepEqual(reopened.remindersDue(now), []);
+  reopened.configureReminder('sent', null);
+  reopened.configureReminder('sent', '12345678901234567');
+  assert.deepEqual(reopened.remindersDue(now + 1_000), []);
+});
+
+test('failed reminder persistence cannot claim an attempt or change its target', (t) => {
+  const filename = stateFile(t);
+  const store = new ChannelStore(filename);
+  t.after(() => store.close());
+  store.enable('channel', 'guild', 'moderator', 1_000);
+  const record = store.configureReminder('channel', 'everyone');
+  const backup = `${filename}.backup`;
+  renameSync(filename, backup);
+  mkdirSync(filename);
+  assert.throws(() =>
+    store.beginReminder(record, record.nextCleanupAt - REMINDER_LEAD_MS),
+  );
+  assert.throws(() => store.configureReminder('channel', null));
+  assert.equal(store.get('channel')?.reminderAttemptedFor, null);
+  assert.equal(store.get('channel')?.reminderTarget, 'everyone');
 });

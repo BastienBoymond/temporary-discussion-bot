@@ -3,6 +3,7 @@ import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { handleCommand } from './commands.js';
 import { readConfig } from './config.js';
 import { createDiscordCleaner } from './discord-cleaner.js';
+import { createDiscordReminder } from './discord-reminder.js';
 import { safeError } from './errors.js';
 import { CleanupScheduler } from './scheduler.js';
 import { ChannelStore } from './store.js';
@@ -19,6 +20,9 @@ async function main() {
     store,
     createDiscordCleaner(client),
     config.pollMs,
+    Date.now,
+    console.log,
+    createDiscordReminder(client),
   );
   let stopping = false;
   const pendingCommands = new Set<Promise<void>>();
