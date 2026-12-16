@@ -7,12 +7,14 @@ use them under normal Discord channel permissions.
 ## Development
 
 - TypeScript, ES modules, discord.js v14, and a small JSON state file.
-- This is a personal bot, initially hosted on o2switch. Keep installation simple;
-  avoid databases, native dependencies, or web servers unless the user needs them.
+- Keep self-hosting simple; avoid databases, native dependencies, or web servers
+  unless the user needs them.
 - Use Node.js 24 LTS (Node 22.12+ is also supported) and npm with the committed lockfile.
 - Run `npm ci` and `npm run check`. Tests use simulated Discord calls and need no token.
 - Source is in `src/`; production output is generated in `dist/`.
-- Keep setup, command behavior, permissions, and deployment instructions in README.md current.
+- Keep README.md in English, with generic setup, command behavior, permissions,
+  and deployment instructions. Keep provider-specific details in docs/.
+- Use placeholders in documentation; never include personal server IDs or invite links.
 
 ## Behavior to preserve
 
@@ -30,8 +32,9 @@ use them under normal Discord channel permissions.
   selects server-specific registration; runtime server IDs come from Discord.
 - Never log or store message content, attachment data, bot tokens, or Discord request bodies.
 - Write state atomically and reject corrupt files without overwriting them.
-- Run one bot process per state file. The o2switch launcher uses flock and cPanel cron.
-- Run bots directly with Node on o2switch; Passenger is for web applications.
+- Run one bot process per state file. The optional o2switch launcher uses flock and
+  cPanel cron; its setup is documented in docs/o2switch.md.
+- Run the bot as a persistent Node.js process, not a web application.
 
 ## Credentials and external actions
 
